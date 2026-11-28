@@ -9,11 +9,15 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"time"
 
+	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 	"github.com/cucumber/godog"
 	"github.com/deployagram/deployagram-go-bookoverflow-godog-proxy-confluent-demo/bookoverflow"
 	"github.com/deployagram/deployagram-go-bookoverflow-godog-proxy-confluent-demo/internal/registry"
+	"github.com/deployagram/deployagram-go/core"
+	godogdeployagram "github.com/deployagram/deployagram-go/godog"
+	"github.com/deployagram/deployagram-go/gotest"
+	kafkaconfluent "github.com/deployagram/deployagram-go/kafka-confluent"
 )
 
 // scenarioState is one scenario's BookOverflow server, its topic and its last response.
@@ -27,7 +31,13 @@ type scenarioState struct {
 
 func initializeScenario(sc *godog.ScenarioContext) {
 	s := &scenarioState{}
-	
+	godogdeployagram.Instrument(sc, godogdeployagram.Config{
+		Name: "SuggestBookFeatures",
+		ProxyConfig: func() map[string]string {
+			return core.Route("BookOverflow", "ClassicBooks", "ClassicBooks/random",
+				fmt.Sprintf("http://host.docker.internal:%d/ClassicBooks/random", classicPort))
+		},
+	})
 	sc.Before(func(ctx context.Context, _ *godog.Scenario) (context.Context, error) {
 		*s = scenarioState{}
 		return ctx, nil
@@ -55,27 +65,27 @@ func (s *scenarioState) classicBooksHasABook() error {
 }
 
 func (s *scenarioState) bookOverflowIsRunning() error {
-	s.topic = topicBase + "-" + fmt.Sprint(time.Now().UnixNano())
-	if err := createTopic(s.topic); err != nil {
-		return err
-	}
+	// One exact topic per run: the broker creates it when it is first written to.
+	s.topic = topicBase
 	app, err := bookoverflow.New(bookoverflow.Config{
 		Brokers:         kafkaBrokers(),
 		Topic:           s.topic,
 		Registry:        registry.New(registryURL()),
 		ClassicBooksURL: classicBooksURL(),
-		
+		WrapProducer: func(p *kafka.Producer) bookoverflow.MessageProducer {
+			return kafkaconfluent.NewProducer(p, gotest.Environment().Logger, "BookOverflow")
+		},
 	})
 	if err != nil {
 		return err
 	}
 	s.app = app
-	s.server = httptest.NewServer(app.Handler())
+	s.server = serveOnAllInterfaces(app.Handler())
 	return nil
 }
 
 func (s *scenarioState) aSuggestionIsRequestedFor(email string) error {
-	req, err := http.NewRequest(http.MethodGet, s.server.URL+"/BookOverflow/suggestion?email="+email, nil)
+	req, err := http.NewRequest(http.MethodGet, viaProxy(s.server)+"/BookOverflow/suggestion?email="+email, nil)
 	if err != nil {
 		return err
 	}
@@ -126,4 +136,3 @@ func (s *scenarioState) theSuggestionIsOnKafka() error {
 	}
 	return nil
 }
-
