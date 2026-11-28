@@ -1,0 +1,129 @@
+package bookoverflow_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/cucumber/godog"
+	"github.com/deployagram/deployagram-go-bookoverflow-godog-proxy-confluent-demo/bookoverflow"
+	"github.com/deployagram/deployagram-go-bookoverflow-godog-proxy-confluent-demo/internal/registry"
+)
+
+// scenarioState is one scenario's BookOverflow server, its topic and its last response.
+type scenarioState struct {
+	topic    string
+	server   *httptest.Server
+	response *http.Response
+	lastBody []byte
+	app      *bookoverflow.App
+}
+
+func initializeScenario(sc *godog.ScenarioContext) {
+	s := &scenarioState{}
+	
+	sc.Before(func(ctx context.Context, _ *godog.Scenario) (context.Context, error) {
+		*s = scenarioState{}
+		return ctx, nil
+	})
+	sc.Step(`^ClassicBooks has a book$`, s.classicBooksHasABook)
+	sc.Step(`^BookOverflow is running$`, s.bookOverflowIsRunning)
+	sc.Step(`^a suggestion is requested for "([^"]*)"$`, s.aSuggestionIsRequestedFor)
+	sc.Step(`^the response is (\d+)$`, s.theResponseIs)
+	sc.Step(`^the response is the book$`, s.theResponseIsTheBook)
+	sc.Step(`^the suggestion is on Kafka$`, s.theSuggestionIsOnKafka)
+	sc.After(func(ctx context.Context, _ *godog.Scenario, _ error) (context.Context, error) {
+		if s.server != nil {
+			s.server.Close()
+		}
+		if s.app != nil {
+			s.app.Close()
+		}
+		return ctx, nil
+	})
+}
+
+// classicBooksHasABook: the ClassicBooks double is started once for the run and always answers with the same book.
+func (s *scenarioState) classicBooksHasABook() error {
+	return nil
+}
+
+func (s *scenarioState) bookOverflowIsRunning() error {
+	s.topic = topicBase + "-" + fmt.Sprint(time.Now().UnixNano())
+	if err := createTopic(s.topic); err != nil {
+		return err
+	}
+	app, err := bookoverflow.New(bookoverflow.Config{
+		Brokers:         kafkaBrokers(),
+		Topic:           s.topic,
+		Registry:        registry.New(registryURL()),
+		ClassicBooksURL: classicBooksURL(),
+		
+	})
+	if err != nil {
+		return err
+	}
+	s.app = app
+	s.server = httptest.NewServer(app.Handler())
+	return nil
+}
+
+func (s *scenarioState) aSuggestionIsRequestedFor(email string) error {
+	req, err := http.NewRequest(http.MethodGet, s.server.URL+"/BookOverflow/suggestion?email="+email, nil)
+	if err != nil {
+		return err
+	}
+	return s.send(req)
+}
+
+func (s *scenarioState) send(req *http.Request) error {
+	resp, err := testClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	resp.Body = io.NopCloser(strings.NewReader(string(body)))
+	s.response = resp
+	s.lastBody = body
+	return nil
+}
+
+func (s *scenarioState) theResponseIs(status int) error {
+	if s.response.StatusCode != status {
+		return fmt.Errorf("expected %d, got %d", status, s.response.StatusCode)
+	}
+	return nil
+}
+
+func (s *scenarioState) theResponseIsTheBook() error {
+	var book bookoverflow.BookSuggestion
+	if err := json.Unmarshal(s.lastBody, &book); err != nil {
+		return err
+	}
+	if book.Name != refactoring.Name {
+		return fmt.Errorf("expected the book %q, got %q", refactoring.Name, book.Name)
+	}
+	return nil
+}
+
+func (s *scenarioState) theSuggestionIsOnKafka() error {
+	message, err := readOneSuggestion(s.topic)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(message, expectedSuggestion) {
+		return fmt.Errorf("expected %+v, got %+v", expectedSuggestion, message)
+	}
+	return nil
+}
+

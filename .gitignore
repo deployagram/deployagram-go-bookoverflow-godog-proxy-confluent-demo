@@ -1,0 +1,9 @@
+# Deployagram configuration (kept out of git)
+.env
+.deployagram
+
+# Go build output and generated tool binaries
+/bin/
+/dist/
+*.test
+*.out
