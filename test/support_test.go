@@ -2,10 +2,10 @@ package bookoverflow_test
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"encoding/json"
 	"time"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
