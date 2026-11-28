@@ -1,0 +1,28 @@
+# Builds and tests the app, then deploys it to Prod. The Deployagram steps are added once the
+# instrumentation is in place (see the next commit).
+name: Build, test and deploy to Prod
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+
+      - name: Build and test with go
+        run: |
+          go build ./...
+          go test ./...
+
+      - name: Pretend to deploy to Prod
+        run: echo "Deploy your app to Production here"
